@@ -280,6 +280,14 @@ private fun AirCursorMainScreen(
                         initialValue = AirCursorConfig.smoothness,
                         onApplyMemory = { AirCursorConfig.smoothness = it }
                     )
+                    IsolatedSwitchPreference(
+                        title = "Back gesture",
+                        summary = "Quick Thumb + Middle pinch triggers Back (turn off while eating)",
+                        initialValue = AirCursorConfig.backGestureEnabled
+                    ) { checked ->
+                        AirCursorConfig.backGestureEnabled = checked
+                        AirCursorConfig.save(context)
+                    }
                 }
             }
 

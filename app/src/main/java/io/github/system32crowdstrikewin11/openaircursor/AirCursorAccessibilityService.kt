@@ -457,6 +457,14 @@ class AirCursorAccessibilityService :
         return x.coerceIn(1f, cachedW - 1f) to y.coerceIn(1f, cachedH - 1f)
     }
 
+    private fun clampSwipeStart(x: Float, y: Float): Pair<Float, Float> {
+        val sideInset = (32f * cachedDensity).coerceAtMost(cachedW * 0.2f)
+        val topInset = (32f * cachedDensity).coerceAtMost(cachedH * 0.15f)
+        val bottomInset = (48f * cachedDensity).coerceAtMost(cachedH * 0.2f)
+        return x.coerceIn(sideInset, (cachedW - sideInset).coerceAtLeast(sideInset)) to
+            y.coerceIn(topInset, (cachedH - bottomInset).coerceAtLeast(topInset))
+    }
+
     private fun tapPath(x: Float, y: Float): Path {
         return Path().apply {
             moveTo(x, y)
@@ -514,9 +522,10 @@ class AirCursorAccessibilityService :
 
     override fun onSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
         mainHandler.post {
-            val (sx, sy) = clampPoint(startX, startY)
+            val (sx, sy) = clampSwipeStart(startX, startY)
             val (ex, ey) = clampPoint(endX, endY)
             val dist = hypot(ex - sx, ey - sy)
+            if (dist < 16f * cachedDensity) return@post
             val durationMs = (220L + (dist / 12f).toLong()).coerceIn(240L, 380L)
             val path = Path().apply {
                 moveTo(sx, sy)

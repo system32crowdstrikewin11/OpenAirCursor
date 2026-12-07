@@ -1,0 +1,5 @@
+OpenAirCursor v1.0.7
+- Prevented accidental app exits by guarding swipes away from Android's system navigation edges (Home/Back).
+- Hardened Thumb + Middle Back gesture with 3-frame confirmation, entry warmup, and bunched-hand rejection.
+- Added a Back gesture toggle under Tracking for distraction-free viewing and scrolling.
+- Kept fast 1.0.3 tracking responsiveness and landscape rotation support.

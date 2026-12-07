@@ -66,6 +66,7 @@ class HandGestureEngine(
 
     private class HandSlot(val id: Int) {
         var visible = false
+        var appearedMs = 0L
         var lastSeenMs = 0L
         var x = 0f
         var y = 0f
@@ -88,6 +89,8 @@ class HandGestureEngine(
         var lastTapX = 0f
         var lastTapY = 0f
 
+        // Hardened Thumb + Middle Back gesture state
+        var middleConfirmFrames = 0
         var middlePinching = false
         var middleStartTime = 0L
 
@@ -97,12 +100,14 @@ class HandGestureEngine(
 
         fun reset() {
             visible = false
+            appearedMs = 0L
             pinchProgress = 0f
             filterX.reset()
             filterY.reset()
             history.clear()
             indexPinching = false
             dragStarted = false
+            middleConfirmFrames = 0
             middlePinching = false
         }
     }
@@ -122,14 +127,20 @@ class HandGestureEngine(
     private val pinchDownRatio = 0.34f
     private val pinchUpRatio = 0.42f
 
-    // Quick-tap-only secondary navigation gestures (long holds cancel as resting hand)
-    private val secondaryDownRatio = 0.30f
-    private val secondaryUpRatio = 0.40f
+    // Deliberate Thumb + Middle Back thresholds (resistant to eating / resting hands)
+    private val secondaryDownRatio = 0.27f
+    private val secondaryUpRatio = 0.39f
+    private val backIndexClearRatio = 0.48f
+    private val backRingClearRatio = 0.34f
+    private val backConfirmRequired = 3
+    private val minSecondaryTapMs = 80L
     private val maxSecondaryTapMs = 450L
 
+    private val entryWarmupMs = 150L
+    private val backWarmupMs = 400L
     private val longPressMs = 720L
     private val doublePinchWindowMs = 360L
-    private val globalCooldownMs = 600L
+    private val globalCooldownMs = 750L
     private val dropoutGraceMs = 160L
 
     fun requestReset() {
@@ -225,6 +236,9 @@ class HandGestureEngine(
             }
             val dtSec = if (slot.visible) (now - slot.lastSeenMs) / 1000f else 0.033f
             val wasVisible = slot.visible
+            if (!wasVisible) {
+                slot.appearedMs = now
+            }
             slot.visible = true
             slot.lastSeenMs = now
             updateSlot(slot, lm, screenW, screenH, density, aspect, now, dtSec, wasVisible)
@@ -305,6 +319,7 @@ class HandGestureEngine(
         val thumb = lm[4]
         val indexRatio = dist2D(thumb, lm[8], aspect) / palmSize
         val middleRatio = dist2D(thumb, lm[12], aspect) / palmSize
+        val ringRatio = dist2D(thumb, lm[16], aspect) / palmSize
 
         // Only suppress clicks during a tightly closed fist (never locks out future clicks)
         val wrist = lm[0]
@@ -327,10 +342,12 @@ class HandGestureEngine(
         val targetX = smoothNormX * screenW
         val targetY = smoothNormY * screenH
 
+        val handAgeMs = now - slot.appearedMs
+
         if (!wasVisible) {
             slot.x = targetX
             slot.y = targetY
-        } else if (!tightFist && !slot.dragStarted && !zoomActive &&
+        } else if (!tightFist && handAgeMs >= entryWarmupMs && !slot.dragStarted && !zoomActive &&
             indexRatio < prePinchRatio && !slot.indexPinching
         ) {
             val brake = ((indexRatio - pinchDownRatio) / (prePinchRatio - pinchDownRatio))
@@ -345,18 +362,26 @@ class HandGestureEngine(
         if (tightFist) {
             slot.indexPinching = false
             slot.dragStarted = false
+            slot.middleConfirmFrames = 0
             slot.middlePinching = false
             slot.pinchProgress = 0f
             return
         }
 
-        slot.pinchProgress = ((prePinchRatio - indexRatio) / (prePinchRatio - pinchDownRatio))
-            .coerceIn(0f, 1f)
-
         slot.history.addLast(PosSample(now, slot.x, slot.y))
         while (slot.history.size > 10 && now - slot.history.first().t > 160L) {
             slot.history.removeFirst()
         }
+
+        if (handAgeMs < entryWarmupMs) {
+            slot.pinchProgress = 0f
+            slot.middleConfirmFrames = 0
+            slot.middlePinching = false
+            return
+        }
+
+        slot.pinchProgress = ((prePinchRatio - indexRatio) / (prePinchRatio - pinchDownRatio))
+            .coerceIn(0f, 1f)
 
         val dragThresholdPx = 32f * density
 
@@ -366,6 +391,7 @@ class HandGestureEngine(
                 slot.indexPinching = true
                 slot.dragStarted = false
                 slot.indexStartTime = now
+                slot.middleConfirmFrames = 0
                 slot.middlePinching = false
 
                 val steady = slot.history.lastOrNull { now - it.t >= 50L }
@@ -424,16 +450,33 @@ class HandGestureEngine(
 
         if (slot.indexPinching || zoomActive) return
 
-        // 2. Single secondary gesture: quick Thumb + Middle pinch = Back
+        // 2. Hardened Thumb + Middle = Back (optional toggle, 3-frame confirm, bunched-hand guard)
+        if (!AirCursorConfig.backGestureEnabled || handAgeMs < backWarmupMs) {
+            slot.middleConfirmFrames = 0
+            slot.middlePinching = false
+            return
+        }
+
         if (!slot.middlePinching) {
-            if (indexRatio > pinchUpRatio && middleRatio < secondaryDownRatio) {
-                slot.middlePinching = true
-                slot.middleStartTime = now
+            val deliberateMiddle = indexRatio > backIndexClearRatio &&
+                ringRatio > backRingClearRatio &&
+                middleRatio < secondaryDownRatio
+            if (deliberateMiddle) {
+                slot.middleConfirmFrames++
+                if (slot.middleConfirmFrames >= backConfirmRequired) {
+                    slot.middlePinching = true
+                    slot.middleStartTime = now
+                    slot.middleConfirmFrames = 0
+                }
+            } else {
+                slot.middleConfirmFrames = 0
             }
         } else if (middleRatio > secondaryUpRatio) {
             val heldMs = now - slot.middleStartTime
             slot.middlePinching = false
-            if (heldMs <= maxSecondaryTapMs && now - slot.lastGlobalActionMs > globalCooldownMs) {
+            if (heldMs in minSecondaryTapMs..maxSecondaryTapMs &&
+                now - slot.lastGlobalActionMs > globalCooldownMs
+            ) {
                 slot.lastGlobalActionMs = now
                 setBadge(slot, "BACK", now + 500)
                 listener.onBack()
